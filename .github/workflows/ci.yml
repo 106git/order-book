@@ -1,0 +1,21 @@
+name: Build and test
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      matrix:
+        include:
+          - {os: ubuntu-latest, compiler: g++, sanitize: 'OFF'}
+          - {os: ubuntu-latest, compiler: clang++, sanitize: 'ON'}
+          - {os: windows-latest, compiler: '', sanitize: 'OFF'}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - if: runner.os == 'Linux'
+        run: cmake -S . -B build -DCMAKE_CXX_COMPILER=${{ matrix.compiler }} -DCMAKE_BUILD_TYPE=Release -DORDER_BOOK_SANITIZE=${{ matrix.sanitize }}
+      - if: runner.os == 'Windows'
+        run: cmake -S . -B build
+      - run: cmake --build build --config Release
+      - run: ctest --test-dir build -C Release --output-on-failure

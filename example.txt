@@ -1,0 +1,6 @@
+limit 1 sell 101 6
+limit 2 sell 101 4
+limit 3 buy 99 8
+market 4 buy 8
+modify 3 100 5
+show
