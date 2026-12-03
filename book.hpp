@@ -4,7 +4,6 @@
 #include <cstdint>
 #include <limits>
 #include <iterator>
-#include <exception>
 #include <stdexcept>
 #include <list>
 #include <map>
@@ -67,8 +66,8 @@ class Book {
     // Recovery replays the caller's trusted command stream into a fresh book.
     struct Mutation {
         bool& failed;
-        int exceptions = std::uncaught_exceptions();
-        ~Mutation() { if (std::uncaught_exceptions() > exceptions) failed = true; }
+        bool completed = false;
+        ~Mutation() { if (!completed) failed = true; }
     };
 
     void require_healthy() const {
@@ -191,10 +190,13 @@ public:
             return {ids_.contains(id) ? Error::duplicate : Error::capacity, 0, {}};
         if (price && can_rest && !rest_capacity(side, *price)) return {Error::capacity, 0, {}};
         if (!trade_capacity(side, price, quantity)) return {Error::capacity, 0, {}};
-        Mutation mutation{failed_};
+        // Single-element insertion leaves the index unchanged if allocation fails.
         auto [entry, inserted] = ids_.try_emplace(id, Entry{State::expired, side});
         if (!inserted) return {Error::duplicate, 0, {}};
-        return cross(id, entry->second, price, quantity, can_rest);
+        Mutation mutation{failed_};
+        auto result = cross(id, entry->second, price, quantity, can_rest);
+        mutation.completed = true;
+        return result;
     }
 
     Error cancel(Number id) {
@@ -223,7 +225,9 @@ public:
             return {Error::capacity, 0, {}};
         Mutation mutation{failed_};
         unlink(entry, State::expired);
-        return cross(id, entry, price, quantity);
+        auto result = cross(id, entry, price, quantity);
+        mutation.completed = true;
+        return result;
     }
 
     std::optional<State> state(Number id) const {
