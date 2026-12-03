@@ -11,7 +11,20 @@ struct Reference {
     std::vector<Order> fifo;
     std::map<Number, State> states;
 
-    Result cross(Number id, Side side, std::optional<Number> price, Number quantity) {
+    Result cross(Number id, Side side, std::optional<Number> price, Number quantity,
+                 Instruction instruction = Instruction::rest) {
+        if (instruction == Instruction::fill_or_kill || instruction == Instruction::post_only) {
+            auto available = Number{0};
+            for (const auto& maker : fifo) {
+                if (maker.side == side || (price && (side == Side::buy ? maker.price > *price : maker.price < *price)))
+                    continue;
+                if (instruction == Instruction::post_only) return {Error::would_cross, 0, {}};
+                available += maker.quantity;
+            }
+            if (instruction == Instruction::fill_or_kill && available < quantity)
+                return {Error::insufficient_liquidity, 0, {}};
+        }
+        const bool rest = price && (instruction == Instruction::rest || instruction == Instruction::post_only);
         Result result{Error::none, quantity, {}};
         while (result.remaining) {
             auto best = fifo.end();
@@ -31,8 +44,8 @@ struct Reference {
                 fifo.erase(best);
             }
         }
-        states[id] = result.remaining ? (price ? State::open : State::expired) : State::filled;
-        if (result.remaining && price) fifo.push_back({id, *price, result.remaining, side});
+        states[id] = result.remaining ? (rest ? State::open : State::expired) : State::filled;
+        if (result.remaining && rest) fifo.push_back({id, *price, result.remaining, side});
         return result;
     }
 
@@ -116,6 +129,38 @@ void priority() {
     CHECK((book.depth() == std::vector<Depth>{{Side::buy, 102, 3, 1}}));
 }
 
+void instructions() {
+    Book book;
+    book.submit(1, Side::sell, 100, 3);
+    book.submit(2, Side::sell, 101, 4);
+    const auto initial = book.depth();
+    CHECK(book.submit(4, Side::buy, 100, 5, Instruction::fill_or_kill).error == Error::insufficient_liquidity);
+    CHECK(book.submit(4, Side::buy, 100, 5, Instruction::post_only).error == Error::would_cross);
+    CHECK(!book.state(4) && book.depth() == initial);
+    auto ioc = book.submit(4, Side::buy, 100, 5, Instruction::immediate_or_cancel);
+    CHECK((ioc.trades == std::vector<Trade>{{1, 4, 100, 3}}));
+    CHECK(ioc.remaining == 2 && book.state(4) == State::expired && !book.best(Side::buy));
+    auto fok = book.submit(5, Side::buy, 101, 4, Instruction::fill_or_kill);
+    CHECK((fok.trades == std::vector<Trade>{{2, 5, 101, 4}}));
+    CHECK(fok.remaining == 0 && book.state(5) == State::filled && book.depth().empty());
+    CHECK(book.submit(6, Side::buy, 99, 6, Instruction::post_only).remaining == 6);
+    CHECK(book.state(6) == State::open);
+}
+
+void resource_limits() {
+    Book limited(Limits{4, 2, 2, 1});
+    CHECK(limited.submit(1, Side::sell, 100, 3).error == Error::none);
+    CHECK(limited.submit(2, Side::sell, 101, 3).error == Error::none);
+    const auto before = limited.depth();
+    CHECK(limited.submit(3, Side::sell, 102, 3).error == Error::capacity);
+    CHECK(limited.submit(3, Side::buy, std::nullopt, 6).error == Error::capacity);
+    CHECK(limited.depth() == before && !limited.state(3));
+    CHECK(limited.submit(3, Side::buy, std::nullopt, 3).error == Error::none);
+    CHECK(limited.submit(4, Side::sell, 102, 3).error == Error::none);
+    CHECK(limited.cancel(4) == Error::none);
+    CHECK(limited.submit(5, Side::buy, std::nullopt, 1).error == Error::capacity);
+}
+
 void differential() {
     for (unsigned seed = 0; seed < 16; ++seed) {
         std::mt19937 rng(seed);
@@ -136,12 +181,15 @@ void differential() {
             } else {
                 auto side = rng() % 2 ? Side::buy : Side::sell;
                 auto limit = action == 3 ? std::nullopt : std::optional{price};
-                auto expected = ref.cross(id, side, limit, qty);
-                CHECK(book.submit(id, side, limit, qty) == expected);
-                CHECK(replay.submit(id, side, limit, qty) == expected);
+                const auto instruction = action < 7 || !limit ? Instruction::rest :
+                    action == 7 ? Instruction::immediate_or_cancel :
+                    action == 8 ? Instruction::fill_or_kill : Instruction::post_only;
+                auto expected = ref.cross(id, side, limit, qty, instruction);
+                CHECK(book.submit(id, side, limit, qty, instruction) == expected);
+                CHECK(replay.submit(id, side, limit, qty, instruction) == expected);
                 Number filled = 0;
                 for (auto& trade : expected.trades) filled += trade.quantity;
-                CHECK(filled + expected.remaining == qty);
+                CHECK(expected.error != Error::none || filled + expected.remaining == qty);
                 ++id;
             }
             CHECK(book.depth() == ref.depth());
@@ -157,6 +205,8 @@ void differential() {
 int main() {
     boundaries();
     priority();
+    instructions();
+    resource_limits();
     differential();
     std::cout << "Boundary and priority cases passed; 40,000 events matched the flat reference and replay.\n";
 }

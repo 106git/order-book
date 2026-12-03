@@ -7,3 +7,10 @@ set(expected "result 0 6\nresult 0 4\nresult 0 8\ntrade 1 4 101 6\ntrade 2 4 101
 if(NOT actual STREQUAL expected)
     message(FATAL_ERROR "Unexpected replay output:\n${actual}")
 endif()
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/replay-gap.txt" "1 limit 1 sell 101 3\n3 show\n")
+execute_process(COMMAND "${REPLAY}" --sequenced
+    INPUT_FILE "${CMAKE_CURRENT_BINARY_DIR}/replay-gap.txt"
+    RESULT_VARIABLE gap_status ERROR_VARIABLE gap_error)
+if(NOT gap_status EQUAL 2 OR NOT gap_error MATCHES "expected 2")
+    message(FATAL_ERROR "A sequence gap was not rejected")
+endif()
